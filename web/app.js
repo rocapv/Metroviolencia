@@ -24,9 +24,41 @@ function teWebGL() {
     return !!(c.getContext("webgl") || c.getContext("experimental-webgl"));
   } catch (e) { return false; }
 }
+// l'estil del mapa, en una variable global: l'APK la llig per a baixar-se
+// l'estil, les lletres i les tessel·les de la zona i poder obrir sense cobertura
+window.mvEstil = "https://tiles.openfreemap.org/styles/dark";
+const MV_MAPA = "https://tiles.openfreemap.org/";
+
+// Dins de l'APK, tot el mapa base (estil, lletres, sprites i tessel·les) es demana
+// al cau natiu amb el protocol mv://. Fa falta perquè MapLibre fa eixes peticions
+// des d'un worker i no passen per la intercepció de la WebView: sense això, el cau
+// no les veia mai i sense cobertura no hi havia mapa (11/12/2026). Al navegador no
+// hi ha pont natiu i tot va com sempre.
+const mvNatiu = (window.MetroviolenciaNatiu && window.MetroviolenciaNatiu.cau)
+  ? window.MetroviolenciaNatiu : null;
+if (mvNatiu && window.maplibregl && maplibregl.addProtocol) {
+  const bytes = (b64) => {
+    const bin = atob(b64), n = bin.length, u = new Uint8Array(n);
+    for (let i = 0; i < n; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  };
+  maplibregl.addProtocol("mv", async (params) => {
+    const b64 = mvNatiu.cau(params.url);
+    if (!b64) throw new Error("sense mapa per a " + params.url);
+    const u = bytes(b64);
+    if (params.type === "json") return { data: JSON.parse(new TextDecoder().decode(u)) };
+    if (params.type === "string") return { data: new TextDecoder().decode(u) };
+    if (params.type === "image") return { data: await createImageBitmap(new Blob([u])) };
+    return { data: u.buffer };
+  });
+}
 if (window.maplibregl && L.maplibreGL && teWebGL()) {
   L.maplibreGL({
-    style: "https://tiles.openfreemap.org/styles/dark",
+    style: mvNatiu ? window.mvEstil.replace(MV_MAPA, "mv://tiles.openfreemap.org/") : window.mvEstil,
+    // dins de l'APK, cada petició del mapa base va pel cau natiu
+    transformRequest: mvNatiu
+      ? (url) => ({ url: url.replace(MV_MAPA, "mv://tiles.openfreemap.org/") })
+      : undefined,
     attribution: '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> · ' +
       '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>',
   }).addTo(map);

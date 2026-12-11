@@ -293,8 +293,13 @@
         continue;
       }
       L.polyline(geo, { color: "#000", weight: 9, opacity: 0.55, interactive: false }).addTo(capa);
-      L.polyline(geo, { color: l.color, weight: 5.5, opacity: 1, lineJoin: "round" })
-        .bindTooltip(`${l.linia}: ${l.de} → ${l.a}`, { sticky: true }).addTo(capa);
+      // `recte`: d'eixa línia no hi ha traçat publicat (la 15, els nocturns) i això és
+      // una recta entre parades, no el recorregut. Es pinta a trossos per a no mentir.
+      L.polyline(geo, { color: l.color, weight: 5.5, opacity: l.recte ? 0.75 : 1, lineJoin: "round",
+        dashArray: l.recte ? "9 7" : null })
+        .bindTooltip(`${l.linia}: ${l.de} → ${l.a}` +
+          (l.recte ? "<br><span style='opacity:.75'>recta entre parades: d'esta línia no hi ha traçat publicat</span>" : ""),
+          { sticky: true }).addTo(capa);
       for (const [p, nom, txt] of [[l.des_de, l.de, "puja"], [l.fins, l.a, "baixa"]]) {
         L.circleMarker(p, { radius: 6, color: "#fff", weight: 2.5, fillColor: l.color, fillOpacity: 1 })
           .bindTooltip(`${txt}: ${nom} (${l.linia})`, { direction: "top" }).addTo(capa);
