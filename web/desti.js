@@ -145,11 +145,13 @@
     if (!t) {
       const u = desti.ultim;
       const cap = u ? `<span class="pop-linea" style="background:#${u.color || "888"}">${nomLinia(u)}</span> → ${u.destino}<br>` : "";
-      txt = u && u.destino === desti.estNom
+      // Només «ha arribat» si l'última lectura el situava a punt d'arribar (≤ 90 s); si es perd abans, és que FGV no el dona, no que haja arribat.
+      txt = u && u.destino === desti.estNom && desti.ultimEta != null && desti.ultimEta <= 90
         ? `${cap}ha arribat a <b>${u.destino}</b>, final del trajecte.`
         : `${cap}esperant la pròxima lectura de FGV per a situar-lo…`;
     } else {
       const r = etaA(t, desti.estId, desti.estNom);
+      desti.ultimEta = r.passat ? 0 : (r.fora ? null : r.eta);   // per a no donar-lo per arribat si només s'ha perdut de les dades
       const cap = `<span class="pop-linea" style="background:#${t.color || "888"}">${nomLinia(t)}</span> → ${t.destino}`;
       if (r.passat) txt = `${cap}<br>ja ha passat per <b>${desti.estNom}</b>.`;
       else if (r.fora) txt = `${cap}<br>no passa per <b>${desti.estNom}</b>` + (r.acaba ? ` (acaba a ${r.acaba}).` : ".");
