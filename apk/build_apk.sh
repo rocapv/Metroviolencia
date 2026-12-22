@@ -29,7 +29,7 @@ else
   OUTNAME="metroviolencia.apk"
 fi
 BASE_LAN="${BASE_LAN:-http://192.168.1.100/metroviolencia/}"                  # dins de la LAN
-BASE_EXT_HTTPS="${BASE_EXT_HTTPS:-https://home.pr1.es:8751/metroviolencia/}"  # extern HTTPS (port dedicat)
+BASE_EXT_HTTPS="${BASE_EXT_HTTPS:-https://metro.pr1.es/}"  # extern HTTPS (certificat de Let's Encrypt; el :8751 duia un certificat autosignat que la WebView rebutja)
 BASE_EXT_HTTP="${BASE_EXT_HTTP:-http://home.pr1.es:5580/metroviolencia/}"     # extern HTTP (port ja reenviat)
 
 OUT=build

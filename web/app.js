@@ -1261,12 +1261,24 @@ function bannerCongelat(c) {
   b.hidden = false;
 }
 
+// JSON amb temps màxim. En una WebView d'Android (APK) una petició pot quedar PENJADA per sempre (canvi de xarxa Wi-Fi↔dades,
+// app en segon pla, mòbils que congelen la WebView): sense límit, `refrescant` es quedava a true i el mapa i els trens no
+// es refrescaven mai més fins a tancar l'app (en el navegador la petició acaba fallant i no passa).
+function jsonT(url, ms = 12000) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  return fetch(url, { cache: "no-store", signal: c.signal }).then((r) => r.json()).finally(() => clearTimeout(t));
+}
+let refrescantDes = 0;
+
 async function refrescar() {
-  if (refrescant) return;
+  // un refresc penjat més de 15 s no bloqueja els següents
+  if (refrescant && Date.now() - refrescantDes < 15000) return;
   refrescant = true;
+  refrescantDes = Date.now();
   try {
     const t0 = Date.now();
-    const data = await (await fetch(API + "api/trains?_=" + Date.now(), { cache: "no-store" })).json();
+    const data = await jsonT(API + "api/trains?_=" + Date.now());
     const t1 = Date.now();
     // ---- ping + desfàs de rellotge (client↔Raspa) ----
     if (data.srv_ms) {
@@ -1316,9 +1328,9 @@ async function refrescar() {
 // pasada nova i, si n'hi ha, es demanen els trens: els comptadors del rellotge
 // es reinicien quan toca, no quan cau el temporitzador.
 async function vigilaServidor() {
-  if (refrescant) return;
+  if (refrescant && Date.now() - refrescantDes < 15000) return;
   try {
-    const j = await (await fetch(API + "api/ultimo?_=" + Date.now(), { cache: "no-store" })).json();
+    const j = await jsonT(API + "api/ultimo?_=" + Date.now(), 8000);
     const marca = j.ts_fin || j.ts || 0;
     if (marca > (ultimoTsFin || ultimoTs)) refrescar();
     if (window.xatNovetats) window.xatNovetats(j.xat_id || 0);
@@ -1391,6 +1403,15 @@ function tickSegon() {
     obrirEnllac(ENLLAC_INICIAL);
     setInterval(refrescar, REFRESH_MS);
     setInterval(vigilaServidor, VIGILA_MS);
+    // En tornar de segon pla / recuperar la xarxa, refresca ja (la WebView de l'APK congela els temporitzadors i les peticions)
+    const retorna = () => { if (!document.hidden) { vigilaServidor(); if (Date.now() - ultimoFetchMs > 20000) refrescar(); } };
+    document.addEventListener("visibilitychange", retorna);
+    window.addEventListener("pageshow", retorna);
+    window.addEventListener("focus", retorna);
+    window.addEventListener("online", () => { refrescar(); });
+    window.mvRetorna = () => { refrescantDes = 0; refrescar(); };   // la crida l'APK en onResume
+    // vigilant de seguretat: si fa més de 45 s que no arriba res, força un refresc encara que hi haja «refrescant»
+    setInterval(() => { if (Date.now() - ultimoFetchMs > 45000) { refrescantDes = 0; refrescar(); } }, 10000);
     setInterval(animar, ANIM_MS);
   }
   setInterval(tickSegon, 1000);

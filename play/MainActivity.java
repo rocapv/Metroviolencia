@@ -280,6 +280,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // En tornar de segon pla: reactiva la WebView i la web refresca ja (peticions i temporitzadors poden haver quedat congelats).
+        web.onResume();
+        web.resumeTimers();
+        web.evaluateJavascript("window.mvRetorna && window.mvRetorna()", null);
         if (ubicacioVolguda && Build.VERSION.SDK_INT >= 23 && tePermisUbicacio()) iniciaUbicacio();
     }
 

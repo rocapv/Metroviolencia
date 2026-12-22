@@ -36,3 +36,7 @@ play/build/
 *.jks
 *.keystore
 *.pass
+
+# APK generades (binaris)
+play/build/
+web/descarregues/
