@@ -107,8 +107,11 @@ public class MainActivity extends Activity {
             if (!url.startsWith("http")) return "";
             try {
                 File f = new File(cauDir(), clau(url));
-                byte[] cos = f.exists() ? totElQueVe(new FileInputStream(f)) : null;
+                // el cau caduca als 7 dies (estil del mapa, lletres): passat eixe temps es baixa de nou i el fitxer vell només fa de reserva
+                boolean fresc = f.exists() && System.currentTimeMillis() - f.lastModified() < 7L * 24 * 3600 * 1000;
+                byte[] cos = fresc ? totElQueVe(new FileInputStream(f)) : null;
                 if (cos == null) cos = baixa(url, 4000, 15000, true);
+                if (cos == null && f.exists()) cos = totElQueVe(new FileInputStream(f));
                 if (cos == null) return "";
                 return android.util.Base64.encodeToString(cos, android.util.Base64.NO_WRAP);
             } catch (Exception e) {
@@ -157,6 +160,7 @@ public class MainActivity extends Activity {
             web.resumeTimers();
             web.evaluateJavascript("window.mvRetorna && window.mvRetorna()", null);
         }
+        comprovaVersio();
     }
 
     @Override
@@ -235,7 +239,8 @@ public class MainActivity extends Activity {
 
     private void arranca(String token) {
         String q = "?token=" + token;
-        urls = new String[] { BASE_LAN + q, BASE_HTTPS + q, BASE_HTTP + q };
+        // Des de dades mòbils la LAN (192.168.x) no existeix: es salta i s'ahorren els segons d'espera
+        urls = senseWifi() ? new String[] { BASE_HTTPS + q, BASE_HTTP + q } : new String[] { BASE_LAN + q, BASE_HTTPS + q, BASE_HTTP + q };
         ok = false;
         carrega(0);
         demanarIconaEscriptori();   // després del token, no damunt del diàleg
@@ -253,6 +258,57 @@ public class MainActivity extends Activity {
                 });
             }
         }, 9000);
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean senseWifi() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected() && ni.getType() != android.net.ConnectivityManager.TYPE_WIFI
+                    && ni.getType() != android.net.ConnectivityManager.TYPE_ETHERNET;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // ---- Avís de versió nova: compara el version.json del servidor amb la versió instal·lada (com a molt cada 6 h) ----
+    private static final String UPDATE_URL = "__UPDATE_URL__";
+    private void comprovaVersio() {
+        if (UPDATE_URL.isEmpty() || UPDATE_URL.startsWith("__")) return;
+        final SharedPreferences pf = prefs();
+        long ara = System.currentTimeMillis();
+        if (ara - pf.getLong("versio_mirada", 0) < 6L * 3600 * 1000) return;
+        pf.edit().putLong("versio_mirada", ara).apply();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    byte[] b = baixa(UPDATE_URL, 4000, 6000, false);
+                    if (b == null) return;
+                    org.json.JSONObject j = new org.json.JSONObject(new String(b, "UTF-8"));
+                    int nova = j.getInt("versionCode");
+                    int actual = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+                    final String nom = j.optString("versionName", "");
+                    final String url = j.optString("url", "");
+                    if (nova <= actual || !url.startsWith("https://")) return;
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (isFinishing()) return;
+                            new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Versió nova disponible")
+                                .setMessage("Hi ha una versió nova de Metroviolencia (" + nom + "). Vols baixar-la ara?")
+                                .setPositiveButton("Baixa", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d, int w) {
+                                        try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))); } catch (Exception e) { }
+                                    }
+                                })
+                                .setNegativeButton("Més tard", null)
+                                .show();
+                        }
+                    });
+                } catch (Exception e) { /* sense xarxa o JSON mal format: ja ho provarà */ }
+            }
+        }).start();
     }
 
     private void carrega(int i) {
@@ -276,14 +332,23 @@ public class MainActivity extends Activity {
             if (!"GET".equals(req.getMethod()) || !url.startsWith("http")) return null;
             if (enViu(url)) return null;                    // trens i rellotge: sempre de FGV
             if (req.isForMainFrame() || url.contains("/api/network")) {
-                WebResourceResponse r = baixaIGuarda(url, 3000, 6000);   // primer la xarxa
-                if (r == null) r = delCau(url);                          // i si no n'hi ha, el cau
+                boolean lan = url.startsWith(BASE_LAN);
+                WebResourceResponse r = baixaIGuarda(url, lan ? 1500 : 3000, 6000);   // primer la xarxa (la LAN, només 1,5 s: des de dades mòbils no hi arriba)
+                // El cau de la pàgina només és l'ÚLTIM recurs (l'última adreça de la cadena, o /api/network). Abans, amb la LAN
+                // fallida es servia la pàgina GUARDADA de la LAN i es donava per bona: des de la xarxa mòbil el mapa quedava
+                // amb una pàgina vella que demana les dades a 192.168.1.100 (inabastable) i no es refrescava mai.
+                boolean ultima = urls == null || url.startsWith(urls[urls.length - 1]) || !req.isForMainFrame();
+                if (r == null && ultima) r = delCau(url);
                 // Si la pàgina s'ha servit (de la xarxa o del cau), esta adreça val i s'atura
                 // la cadena d'adreces. Abans ho decidia una sonda en onPageFinished que no
                 // sempre arriba, i als 4,5 s es carregava la següent adreça damunt de la
                 // pàgina bona: sense cobertura, damunt eixia l'error de xarxa (11/12/2026).
                 if (req.isForMainFrame() && r != null) ok = true;
                 return r;
+            }
+            if (esNostre(url) && !url.contains("?v=")) {          // fitxers nostres sense versió: la xarxa primer, el cau com a reserva
+                WebResourceResponse n = baixaIGuarda(url, 3000, 8000);
+                return n != null ? n : delCau(url);
             }
             WebResourceResponse c = delCau(url);
             if (c != null) return c;
@@ -354,6 +419,10 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return String.valueOf(url.hashCode());
         }
+    }
+
+    private static boolean esNostre(String url) {
+        return url.contains("metro.pr1.es") || url.contains("home.pr1.es") || url.contains("192.168.");
     }
 
     // dades en viu: mai del cau (són justament el que sí que cal demanar)
