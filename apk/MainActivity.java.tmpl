@@ -14,6 +14,9 @@ import android.graphics.drawable.Icon;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -31,6 +34,15 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebViewClient;
 import android.webkit.ValueCallback;
 import android.widget.EditText;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 
 // APK-quiosc del mapa de Metroviolencia. Dues variants amb el mateix codi:
 //  - personal: __TOKEN__ ve amb el token embegut -> arranca directe.
@@ -81,6 +93,28 @@ public class MainActivity extends Activity {
         public void aturaUbicacio() {
             runOnUiThread(new Runnable() { @Override public void run() { aturaUbicacio(); } });
         }
+
+        /** Bytes (base64) d'una adreça del mapa, del cau o baixant-la i guardant-la.
+         *  MapLibre demana l'estil, les lletres i les tessel·les des d'un worker i eixes
+         *  peticions NO passen per shouldInterceptRequest (comprovat en una WebView
+         *  d'Android, 11/12/2026):
+         *  per això la web les demana per ací, amb el protocol mv:// (vore app.js).
+         *  Cadena buida si no es pot: la web ho tracta com un error de xarxa normal. */
+        @JavascriptInterface
+        public String cau(String url) {
+            if (url == null) return "";
+            if (url.startsWith("mv://")) url = "https://" + url.substring(5);
+            if (!url.startsWith("http")) return "";
+            try {
+                File f = new File(cauDir(), clau(url));
+                byte[] cos = f.exists() ? totElQueVe(new FileInputStream(f)) : null;
+                if (cos == null) cos = baixa(url, 4000, 15000, true);
+                if (cos == null) return "";
+                return android.util.Base64.encodeToString(cos, android.util.Base64.NO_WRAP);
+            } catch (Exception e) {
+                return "";
+            }
+        }
     }
 
     private void iniciaUbicacio() {
@@ -128,7 +162,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);   // el cau de disc el porta Client.shouldInterceptRequest
         s.setGeolocationEnabled(true);
         web.addJavascriptInterface(new Natiu(), "MetroviolenciaNatiu");
         web.setWebViewClient(new Client());
@@ -194,6 +228,20 @@ public class MainActivity extends Activity {
         ok = false;
         carrega(0);
         demanarIconaEscriptori();   // després del token, no damunt del diàleg
+        // la precàrrega no depén de la sonda d'onPageFinished: es mira passats uns segons
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                web.evaluateJavascript("(window.mvEstil||'')+''", new ValueCallback<String>() {
+                    @Override public void onReceiveValue(String v) {
+                        if (v != null) {
+                            String u = v.replace("\"", "").trim();
+                            if (u.startsWith("http")) prefs().edit().putString("estil", u).apply();
+                        }
+                        precarregaMapa();
+                    }
+                });
+            }
+        }, 9000);
     }
 
     private void carrega(int i) {
@@ -209,13 +257,35 @@ public class MainActivity extends Activity {
     }
 
     private final class Client extends WebViewClient {
+        // Ací es decidix què ix del cau i què de la xarxa (corre en un fil de la
+        // WebView, no en el principal: pot fer E/S i esperar la xarxa).
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+            String url = req.getUrl() == null ? "" : req.getUrl().toString();
+            if (!"GET".equals(req.getMethod()) || !url.startsWith("http")) return null;
+            if (enViu(url)) return null;                    // trens i rellotge: sempre de FGV
+            if (req.isForMainFrame() || url.contains("/api/network")) {
+                WebResourceResponse r = baixaIGuarda(url, 3000, 6000);   // primer la xarxa
+                if (r == null) r = delCau(url);                          // i si no n'hi ha, el cau
+                // Si la pàgina s'ha servit (de la xarxa o del cau), esta adreça val i s'atura
+                // la cadena d'adreces. Abans ho decidia una sonda en onPageFinished que no
+                // sempre arriba, i als 4,5 s es carregava la següent adreça damunt de la
+                // pàgina bona: sense cobertura, damunt eixia l'error de xarxa (11/12/2026).
+                if (req.isForMainFrame() && r != null) ok = true;
+                return r;
+            }
+            WebResourceResponse c = delCau(url);
+            if (c != null) return c;
+            return baixaIGuarda(url, 4000, 10000);
+        }
+
         @Override
         public void onPageFinished(WebView v, String url) {
             v.evaluateJavascript("(!!document.getElementById('map'))+''",
                 new ValueCallback<String>() {
                     @Override public void onReceiveValue(String value) {
-                        if ("true".equals(value)) ok = true;
-                        else carrega(idx + 1);
+                        if ("true".equals(value)) { ok = true; precarregaMapa(); }
+                        else if (!ok) carrega(idx + 1);   // ok pot vindre ja de la intercepció
                     }
                 });
         }
@@ -235,6 +305,320 @@ public class MainActivity extends Activity {
                 demanaToken("Token incorrecte. Torna a introduir-lo.");
             }
         }
+    }
+
+    // ---------------------------------------------------------------- cau offline
+    // Tot el que no són dades en viu de FGV (la pàgina, el JS, les llibreries dels
+    // CDN, l'estil del mapa, els sprites, les lletres i les tessel·les vectorials)
+    // es guarda en disc la primera vegada i després ix d'ací. Obrir l'aplicació
+    // sense cobertura ha de necessitar només /api/trains i /api/ultimo.
+    //  · tessel·les i fitxers amb versió a la URL (app.js?v=...): primer el cau;
+    //    quan desplegue una versió nova canvia la URL i es torna a baixar sola.
+    //  · la pàgina i /api/network: primer la xarxa i, si no n'hi ha, el cau
+    //    (si no, una pàgina vella es quedaria enganxada per a sempre).
+    private static final int PRE_MAX_TESSELES = 1500;    // sostre de la precàrrega
+    private static final int PRE_ZOOM_MAX = 14;          // OpenFreeMap no serveix més
+    private static final long PRE_CADA_MS = 7L * 24 * 3600 * 1000;   // una vegada per setmana
+    private boolean precarregant = false;
+
+    /** Traça interna. Només al log; alguns Android filtren el log de les aplicacions,
+     *  i per a depurar en eixos es canvia esta línia per un Toast. */
+    private void avis(final String t) {
+        android.util.Log.i("MV", t);
+    }
+
+    private File cauDir() {
+        File d = new File(getFilesDir(), "cau");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private static String clau(String url) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-1");
+            byte[] h = md.digest(url.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : h) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return String.valueOf(url.hashCode());
+        }
+    }
+
+    // dades en viu: mai del cau (són justament el que sí que cal demanar)
+    private static boolean enViu(String url) {
+        return url.contains("/api/") && !url.contains("/api/network");
+    }
+
+    private static byte[] totElQueVe(InputStream in) throws IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+        in.close();
+        return bo.toByteArray();
+    }
+
+    private static void escriu(File f, byte[] dades) throws IOException {
+        File tmp = new File(f.getPath() + ".tmp");
+        FileOutputStream o = new FileOutputStream(tmp);
+        o.write(dades);
+        o.close();
+        if (!tmp.renameTo(f)) { tmp.delete(); }      // mai un fitxer a mitges
+    }
+
+    private static String mimeDe(String ctype, String url) {
+        if (ctype != null) {
+            int p = ctype.indexOf(';');
+            String m = (p > 0 ? ctype.substring(0, p) : ctype).trim();
+            if (!m.isEmpty()) return m;
+        }
+        if (url.endsWith(".js")) return "application/javascript";
+        if (url.endsWith(".css")) return "text/css";
+        if (url.endsWith(".json")) return "application/json";
+        if (url.endsWith(".png")) return "image/png";
+        if (url.endsWith(".pbf")) return "application/x-protobuf";
+        return "text/html";
+    }
+
+    private static boolean esText(String mime) {
+        return mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")
+                || mime.contains("xml") || mime.contains("css");
+    }
+
+    private WebResourceResponse delCau(String url) {
+        try {
+            File f = new File(cauDir(), clau(url));
+            File h = new File(f.getPath() + ".h");
+            if (!f.exists() || !h.exists()) return null;
+            String cap = new String(totElQueVe(new FileInputStream(h)), "UTF-8");
+            String[] parts = cap.split("\n", -1);
+            String mime = parts.length > 0 && !parts[0].isEmpty() ? parts[0] : mimeDe(null, url);
+            String enc = parts.length > 1 && !parts[1].isEmpty() ? parts[1] : null;
+            // binari (tessel·les, sprites): sense charset, o la WebView el tracta com a text
+            return new WebResourceResponse(mime, enc, new FileInputStream(f));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Baixa i guarda. Torna null si no hi ha xarxa o el servidor no dona un 200. */
+    private WebResourceResponse baixaIGuarda(String url, int msConnecta, int msLectura) {
+        byte[] cos = baixa(url, msConnecta, msLectura, true);
+        if (cos == null) return null;
+        return delCau(url);
+    }
+
+    private byte[] baixa(String url, int msConnecta, int msLectura, boolean guarda) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(msConnecta);
+            c.setReadTimeout(msLectura);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("Accept-Encoding", "identity");   // el cos, tal qual
+            if (c.getResponseCode() != 200) return null;
+            byte[] cos = totElQueVe(c.getInputStream());
+            if (guarda) {
+                File f = new File(cauDir(), clau(url));
+                escriu(f, cos);
+                String mime = mimeDe(c.getContentType(), url);
+                escriu(new File(f.getPath() + ".h"), (mime + "\n" + (esText(mime) ? "utf-8" : "")).getBytes("UTF-8"));
+                apren(url, cos);
+            }
+            return cos;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** Del que passa pel cau s'aprén on són l'estil, les lletres i les tessel·les:
+     *  així la precàrrega no porta cap adreça escrita a mà i segueix la web. */
+    private void apren(String url, byte[] cos) {
+        try {
+            if (url.contains("openfreemap") && url.contains("/styles/")) {
+                org.json.JSONObject j = new org.json.JSONObject(new String(cos, "UTF-8"));
+                SharedPreferences.Editor ed = prefs().edit();
+                if (j.has("glyphs")) ed.putString("glyphs", j.getString("glyphs"));
+                // L'estil té més d'una font (OpenFreeMap: ne2_shaded i openmaptiles) i
+                // només la vectorial porta "url"; agafar la primera no servia de res.
+                org.json.JSONObject src = j.optJSONObject("sources");
+                if (src != null) {
+                    java.util.Iterator<String> it = src.keys();
+                    while (it.hasNext()) {
+                        org.json.JSONObject sx = src.optJSONObject(it.next());
+                        if (sx != null && sx.has("url")
+                                && "vector".equals(sx.optString("type", "vector"))) {
+                            ed.putString("tilejson", sx.getString("url"));
+                            break;
+                        }
+                    }
+                }
+                java.util.TreeSet<String> lletres = new java.util.TreeSet<String>();
+                org.json.JSONArray caps = j.optJSONArray("layers");
+                for (int i = 0; caps != null && i < caps.length(); i++) {
+                    org.json.JSONObject lay = caps.optJSONObject(i);
+                    org.json.JSONObject lo = lay == null ? null : lay.optJSONObject("layout");
+                    org.json.JSONArray tf = lo == null ? null : lo.optJSONArray("text-font");
+                    for (int k = 0; tf != null && k < tf.length(); k++) lletres.add(tf.getString(k));
+                }
+                if (!lletres.isEmpty()) ed.putString("lletres", android.text.TextUtils.join("\u0001", lletres));
+                ed.apply();
+            } else if (url.contains("openfreemap") && url.endsWith("/planet")) {
+                org.json.JSONObject j = new org.json.JSONObject(new String(cos, "UTF-8"));
+                org.json.JSONArray t = j.optJSONArray("tiles");
+                if (t != null && t.length() > 0) prefs().edit().putString("tessel", t.getString(0)).apply();
+            } else if (url.contains("/api/network")) {
+                org.json.JSONObject j = new org.json.JSONObject(new String(cos, "UTF-8"));
+                org.json.JSONArray est = j.optJSONArray("estaciones");
+                double n = -90, s = 90, o = 180, e = -180;
+                for (int i = 0; est != null && i < est.length(); i++) {
+                    org.json.JSONObject x = est.getJSONObject(i);
+                    double la = x.getDouble("lat"), ln = x.getDouble("lng");
+                    n = Math.max(n, la); s = Math.min(s, la);
+                    e = Math.max(e, ln); o = Math.min(o, ln);
+                }
+                if (n > s) {
+                    prefs().edit().putString("bbox", s + "," + o + "," + n + "," + e).apply();
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
+    /** Precàrrega del mapa de la zona de la xarxa (una vegada per setmana, en segon
+     *  pla i d'una en una: són uns 10 MB i no cal córrer). Sense això, el mapa
+     *  offline només té el tros que ja s'havia mirat amb cobertura. */
+    private void precarregaMapa() {
+        final SharedPreferences p = prefs();
+        if (precarregant) { avis("precarrega: ja corrent"); return; }
+        if (System.currentTimeMillis() - p.getLong("pre_ts", 0) < PRE_CADA_MS) {
+            avis("precarrega: feta fa poc"); return;
+        }
+        if (!perWifi()) { avis("precarrega: no hi ha wifi"); return; }
+        if (!p.getBoolean("pre_vol", false)) {
+            avis("precarrega: cal preguntar");
+            demanaPrecarrega(); return;
+        }
+        precarregant = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                int fets = 0;
+                try {
+                    // El que no s'haja aprés mirant el trànsit, se'l baixa ella mateixa:
+                    // estil -> (lletres, tilejson) -> plantilla de tessel·les; i la xarxa -> bbox.
+                    if (p.getString("tessel", "").isEmpty()) {
+                        // la web diu quin estil gasta (window.mvEstil); si la pàgina que
+                        // s'ha servit era del cau i encara no la tenia, el de sempre
+                        String estil = p.getString("estil", "");
+                        if (estil.isEmpty()) estil = "https://tiles.openfreemap.org/styles/dark";
+                        baixa(estil, 5000, 15000, true);
+                        String tj = p.getString("tilejson", "");
+                        if (!tj.isEmpty()) baixa(tj, 5000, 15000, true);
+                    }
+                    if (p.getString("bbox", "").isEmpty() && idx >= 0 && urls != null && idx < urls.length) {
+                        // el token va en la query i /api/ el demana: sense ell, 403
+                        String u = urls[idx], cua = "";
+                        int q = u.indexOf('?');
+                        if (q > 0) { cua = u.substring(q); u = u.substring(0, q); }
+                        if (!u.endsWith("/")) u = u + "/";
+                        baixa(u + "api/network" + cua, 5000, 20000, true);
+                    }
+                    String tpl = p.getString("tessel", "");
+                    String bbox = p.getString("bbox", "");
+                    if (tpl.isEmpty() || bbox.isEmpty()) { avis("precarrega: falta tessel/bbox"); return; }
+                    avis("precarrega: comença");
+                    String[] b = bbox.split(",");
+                    double s = Double.parseDouble(b[0]), o = Double.parseDouble(b[1]);
+                    double n = Double.parseDouble(b[2]), e = Double.parseDouble(b[3]);
+                    // lletres: dos trams cobrixen llatí i accents
+                    String glyphs = p.getString("glyphs", "");
+                    String lletres = p.getString("lletres", "");
+                    if (!glyphs.isEmpty() && !lletres.isEmpty()) {
+                        for (String f : lletres.split("\u0001")) {
+                            for (String tram : new String[] { "0-255", "256-511" }) {
+                                String u = glyphs.replace("{fontstack}", URLEncoder.encode(f, "UTF-8").replace("+", "%20"))
+                                                 .replace("{range}", tram);
+                                if (!new File(cauDir(), clau(u)).exists()) baixa(u, 5000, 15000, true);
+                            }
+                        }
+                    }
+                    for (int z = 0; z <= PRE_ZOOM_MAX && fets < PRE_MAX_TESSELES; z++) {
+                        int[] a = tessela(n, o, z), c = tessela(s, e, z);
+                        for (int x = a[0]; x <= c[0] && fets < PRE_MAX_TESSELES; x++) {
+                            for (int y = a[1]; y <= c[1] && fets < PRE_MAX_TESSELES; y++) {
+                                String u = tpl.replace("{z}", String.valueOf(z))
+                                              .replace("{x}", String.valueOf(x))
+                                              .replace("{y}", String.valueOf(y));
+                                if (new File(cauDir(), clau(u)).exists()) continue;
+                                baixa(u, 5000, 15000, true);
+                                fets++;
+                                try { Thread.sleep(40); } catch (InterruptedException ie) { return; }
+                            }
+                        }
+                    }
+                    p.edit().putLong("pre_ts", System.currentTimeMillis()).apply();
+                } catch (Exception ignored) {
+                } finally {
+                    precarregant = false;
+                }
+            }
+        }).start();
+    }
+
+    /** Cert si ara mateix anem per wifi, encara que estiga marcada com a de pago:
+     *  una wifi compartida ho està sempre i és on més sentit té baixar-se el mapa. */
+    private boolean perWifi() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= 23) {
+                Network x = cm.getActiveNetwork();
+                NetworkCapabilities c = x == null ? null : cm.getNetworkCapabilities(x);
+                if (c == null) return false;
+                // n'hi ha prou amb que NO siga mòbil
+                return !c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+            }
+            return cm.getActiveNetworkInfo() != null
+                    && cm.getActiveNetworkInfo().getType() == ConnectivityManager.TYPE_WIFI;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Es pregunta una sola vegada: són uns 10 MB i la wifi pot ser una tarifa
+     *  compartida. La resposta es guarda i no es torna a preguntar. */
+    private void demanaPrecarrega() {
+        if (prefs().contains("pre_vol")) return;        // ja va dir que no
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (isFinishing()) return;
+                new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Mapa sense cobertura")
+                    .setMessage("Descarregue el mapa de tota la xarxa (uns 10 MB) per a que l'aplicació òbriga sense cobertura? Només farà falta rebre els trens.")
+                    .setNegativeButton("Ara no", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            prefs().edit().putBoolean("pre_vol", false).apply();
+                        }
+                    })
+                    .setPositiveButton("Descarrega", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            prefs().edit().putBoolean("pre_vol", true).apply();
+                            precarregaMapa();
+                        }
+                    })
+                    .show();
+            }
+        });
+    }
+
+    private static int[] tessela(double lat, double lon, int z) {
+        double n = Math.pow(2, z);
+        int x = (int) Math.floor((lon + 180) / 360 * n);
+        double r = Math.toRadians(lat);
+        int y = (int) Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n);
+        return new int[] { Math.max(0, x), Math.max(0, y) };
     }
 
     private void demanarIconaEscriptori() {
