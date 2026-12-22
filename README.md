@@ -117,14 +117,55 @@ en ruta y calculadora de rutas con los trenes en vivo que hay que coger.
 | `GET /api/registro` | `dia` | Salidas programadas vs reales de las cabeceras: `tipo_dia`, `resumen` por estado y retraso mediano/medio, y una fila por salida |
 | `GET /api/health` | – | `snapshots` acumulados y `ultimo_ts` |
 | `GET /api/intermodal` | `o`, `d` (`lat,lng`) | Ruta **metro + bus** entre dos puntos del mapa. No la calcula este servidor: la reenvía a Bus (`127.0.0.1:8791`, o `bus.pr1.es` si no responde), que tiene las paradas y los buses; ver `backend/intermodal.py` del repo Bus |
+| `GET /api/calor/estat` | – | Estado de la prueba CALOR: `disponible`, `implantat`, `fins` (epoch) y `resten_s` |
+| `GET /api/calor` | `franja` (hora inicial 0-23, franjas de 2 h; 8 por defecto), `dies` (`tots`/`laborables`/`festius`) | Mapa de calor: un registro por tramo entre estaciones (`a`, `b`, `lineas`, `n`, `mediana_s`, `p90_s`; sin `mediana_s` si `n` < 5). **410 Gone** pasadas 72 h; 400 si los parámetros no valen |
+
+**CALOR — prueba de 72 h, disponible hasta el 16/12/2026 18:44:59** (implantada
+el 13/12/2026 18:44:59, hora de Raspa). El botón **Calor** pinta TODOS los tramos
+entre estaciones según el retraso/adelanto histórico de `metro.db` (`pasos_obs`,
+~9 días) en una franja de 2 h elegida y para laborables, fines de semana o todos
+los días. Un tramo une los dos sentidos; con menos de 5 pasos sale gris
+discontinuo. Escala: azul = adelantado, verde = puntual, amarillo/naranja/rojo =
+retraso (hasta +5 min). La hora de implantación se guarda UNA vez en
+`data/calor_implantat.txt` (no se reescribe); pasadas las 72 h el botón se
+esconde solo y `/api/calor` responde 410. Código: `backend/calor.py`,
+`web/calor.js`, `tests/test_calor.py`. Para quitarlo del todo: ver el docstring
+de `backend/calor.py` (rutas en `api.py`, bloque `#btn-calor`/`#calor-panell` en
+`index.html`, bloque CALOR en `style.css` y el `<script>`).
 
 **Metro + Bus** (`web/intermodal.js`, el MISMO fichero que en el repo Bus, con
 `data-app="metro"`): el panel **Metro+Bus** pone origen y destino tocando el mapa
 (o con pulsación larga en cualquier momento) y pinta hasta tres alternativas
 (combinada, solo metro, solo bus) con la espera real de los paneles de FGV. El
 botón **⇄ Bus** abre `bus.pr1.es` en el mismo trozo de mapa y con la misma ruta
-(`#v=lat,lng,zoom&o=lat,lng&d=lat,lng`). En la leyenda, la fila **Només** deja
+(`?O=…&D=…#v=lat,lng,zoom`, ver abajo). En la leyenda, la fila **Només** deja
 a la vista una sola línea con un toque (otro toque o «Totes» lo devuelve todo).
+
+**Navegación por URL `?O=…&D=…`** (cuadrícula, idéntica en metro y bus). Al elegir
+origen y/o destino la URL pasa a `?O=45u3ju&D=4i13h0` (`replaceState`, sin entradas
+nuevas en el historial; `?token=`, `?sim=` y demás se respetan). Al abrir una URL con
+`O` y/o `D` los pins A y B vuelven SIEMPRE al mismo sitio, con el panel abierto y la
+ruta calculada si están los dos. `O` o `D` solos ponen solo ese pin; los valores mal
+formados se ignoran. Arrastrar un pin, **⇅ Inverteix** y **Esborra** actualizan la URL.
+Cuadrícula (constante `QD` de `web/intermodal.js`, el MISMO fichero que en Bus):
+
+- **Origen**: esquina noroeste, lat 39.70, lng -0.70 (al NO de toda el área; la red
+  de metro ocupa 39.08..39.62 N, -0.60..-0.33 E).
+- **Celda**: 0,00005° de latitud (~5,6 m) × 0,00006° de longitud (~5,2 m a 39,5° N).
+- **Ejes**: `Y` (fila) crece hacia el sur y `X` (columna) hacia el este:
+  `Y = floor((39.70 - lat) / 0.00005)`, `X = floor((lng + 0.70) / 0.00006)`.
+- **Formato**: un punto = `XXXYYY`, X e Y en base 36 (`0-9a-z`), 3 cifras cada uno,
+  minúscula y con ceros a la izquierda (rango 0..46655 por eje, ~230 km). Fuera de
+  rango se acerca al borde (`zzz000`…). Se lee sin distinguir mayúsculas.
+- **Decodificación**: el punto es el CENTRO de la celda `(y+0.5, x+0.5)`; al colocar un
+  pin (clic, arrastrar, «on estic» o venir de la otra web) se engancha al centro de
+  su celda (error máximo ~4 m), de modo que la ruta calculada y la que se reabre
+  desde la URL son exactamente la misma.
+- Ejemplo: Ajuntament (39.4699, -0.3763) → `45u3ju`.
+
+El botón **⇄** lleva los pins a la otra web con la misma cuadrícula (`?O=…&D=…#v=lat,lng,zoom`;
+el hash solo lleva la vista). Los enlaces antiguos `#v=…&o=lat,lng&d=lat,lng` siguen
+funcionando.
 
 **Enlaces directos** (la misma página; la web lee el camino y la barra de
 direcciones sigue al popup abierto): `metro.pr1.es/burjassot` abre la estación

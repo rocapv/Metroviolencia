@@ -24,9 +24,41 @@ function teWebGL() {
     return !!(c.getContext("webgl") || c.getContext("experimental-webgl"));
   } catch (e) { return false; }
 }
+// l'estil del mapa, en una variable global: l'APK la llig per a baixar-se
+// l'estil, les lletres i les tessel·les de la zona i poder obrir sense cobertura
+window.mvEstil = "https://tiles.openfreemap.org/styles/dark";
+const MV_MAPA = "https://tiles.openfreemap.org/";
+
+// Dins de l'APK, tot el mapa base (estil, lletres, sprites i tessel·les) es demana
+// al cau natiu amb el protocol mv://. Fa falta perquè MapLibre fa eixes peticions
+// des d'un worker i no passen per la intercepció de la WebView: sense això, el cau
+// no les veia mai i sense cobertura no hi havia mapa (11/12/2026). Al navegador no
+// hi ha pont natiu i tot va com sempre.
+const mvNatiu = (window.MetroviolenciaNatiu && window.MetroviolenciaNatiu.cau)
+  ? window.MetroviolenciaNatiu : null;
+if (mvNatiu && window.maplibregl && maplibregl.addProtocol) {
+  const bytes = (b64) => {
+    const bin = atob(b64), n = bin.length, u = new Uint8Array(n);
+    for (let i = 0; i < n; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  };
+  maplibregl.addProtocol("mv", async (params) => {
+    const b64 = mvNatiu.cau(params.url);
+    if (!b64) throw new Error("sense mapa per a " + params.url);
+    const u = bytes(b64);
+    if (params.type === "json") return { data: JSON.parse(new TextDecoder().decode(u)) };
+    if (params.type === "string") return { data: new TextDecoder().decode(u) };
+    if (params.type === "image") return { data: await createImageBitmap(new Blob([u])) };
+    return { data: u.buffer };
+  });
+}
 if (window.maplibregl && L.maplibreGL && teWebGL()) {
   L.maplibreGL({
-    style: "https://tiles.openfreemap.org/styles/dark",
+    style: mvNatiu ? window.mvEstil.replace(MV_MAPA, "mv://tiles.openfreemap.org/") : window.mvEstil,
+    // dins de l'APK, cada petició del mapa base va pel cau natiu
+    transformRequest: mvNatiu
+      ? (url) => ({ url: url.replace(MV_MAPA, "mv://tiles.openfreemap.org/") })
+      : undefined,
     attribution: '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> · ' +
       '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>',
   }).addTo(map);
@@ -54,7 +86,9 @@ let estacionesRetorno = new Set(); // capçaleres/retorns on els trens descansen
 let lineLayers = {};               // lid -> [capes de via/connectors] per al toggle
 let porNomGlobal = {};             // nom estació -> objecte estació
 let arrivalsCache = { ts: 0, estaciones: {} };
-let popupEstacio = null;           // {estId, cont, popup} de l'estació oberta (es refresca a cada pasada)
+let halo = null;                   // {marker, e, fins}: halo del tren localitzat des d'una parada (vore localitzaTren)
+const DURADA_HALO_MS = 7000;
+let popupEstacio = null;          // {estId, cont, popup} de l'estació oberta (es refresca a cada pasada)
 const registreCache = new Map();   // "tren:ID"/"estacio:ID" -> {ts de la pasada, files}
 
 // Enllaços directes: metro.pr1.es/burjassot (estació) i metro.pr1.es/1234 (tren;
@@ -823,6 +857,7 @@ function animar() {
       }
     }
   }
+  moureHalo();   // el halo del tren localitzat des d'una parada el segueix fotograma a fotograma
 }
 
 /* ---------- selecció, enllaços i pestanyes (popups d'estació i de tren) ---------- */
@@ -1051,16 +1086,114 @@ function pintarLlegadesPopup(el, estId) {
   // fora els trens que ja han passat (30 s de marge: «ara» mentre està a l'andana)
   const arr = ((arrivalsCache.estaciones || {})[estId] || []).filter((a) => a.eta_seg - passat > -30);
   if (!arr.length) { el.innerHTML = "<div class='pop-buida'>sense pròximes arribades</div>"; return; }
-  el.innerHTML = arr.slice(0, 6).map((a) => {
+  const nomEst = (marcadorsEstacio.get(estId) || {}).estNom;
+  const mostrades = arr.slice(0, 6);
+  const trens = assignaTrens(nomEst, mostrades);   // un tren per arribada, com a molt (assignació un a un)
+  el.innerHTML = mostrades.map((a, i) => {
     const c = "#" + (colores[a.linea] || "888");
     const eta = Math.max(0, a.eta_seg - passat);
     const cls = eta <= 30 ? "arr-eta imminent" : "arr-eta";
+    // el destí és un enllaç al tren concret (si el tren és al mapa): en clicar-lo es localitza i es ressalta
+    const t = trens[i];
+    const dest = t
+      ? `<a class="arr-tren" href="./${t.id}" data-tren="${t.id}" title="Localitza este tren en el mapa">${a.destino}</a>`
+      : a.destino;
     return `<div class="arr-row">
       <span class="pop-linea" style="background:${c}">${NOMBRES_LINEA[a.linea] || "L" + a.linea}</span>
-      <span class="arr-dest">→ ${a.destino}</span>${desfaseArribada(a.retraso)}
+      <span class="arr-dest">→ ${dest}</span>${desfaseArribada(a.retraso)}
       <span class="${cls}" data-eta="${a.eta_seg}">${fmtEta(eta)}</span></div>`;
   }).join("");
+  if (!el.dataset.lligat) {         // un sol escoltador (el contingut es repinta a cada pasada)
+    el.dataset.lligat = "1";
+    el.addEventListener("click", (ev) => {
+      const lnk = ev.target.closest && ev.target.closest("a.arr-tren");
+      if (!lnk) return;
+      ev.preventDefault();
+      const m = marcadorsEstacio.get(estId);
+      localitzaTren(Number(lnk.dataset.tren), m ? m.getLatLng() : null);
+    });
+  }
 }
+
+/* ---------- de l'arribada d'una parada al tren concret ---------- */
+// Cada tren du les seues pròximes parades amb els segons que falten (waypoints: {nom, eta}).
+// Una arribada de la parada S (línia L, destí D, ETA E) és del tren de la mateixa línia i destí
+// que para en S i la hora de parada del qual més s'acosta a la de l'arribada (hores absolutes:
+// cada resposta té el seu propi «ara»). L'ETA de l'arribada ve en minuts, per això hi ha tolerància.
+// ASSIGNACIÓ UN A UN: un tren només pot ser d'una arribada de la parada (es parteix de la diferència
+// horària més xicoteta); si no, un tren sense seguir (una arribada llunyana) s'enganxava al tren
+// veí. Una arribada sense tren seguit al mapa queda sense enllaç (no hi ha res a localitzar).
+// Només es consideren trens amb marcador ara mateix (línia visible, filtre de ruta…).
+const TOLERANCIA_TREN = 90;   // s
+function assignaTrens(nomEst, arr) {
+  const res = arr.map(() => null);
+  if (!nomEst || !(ultimoTrenes || []).length) return res;
+  const ambMarcador = new Set([...marcadores.values()].map((e) => e.tren.id));
+  const parells = [];
+  arr.forEach((a, i) => {
+    const tArr = (arrivalsCache.ts || 0) + a.eta_seg;
+    for (const t of ultimoTrenes) {
+      if (t.id == null || t.linea !== a.linea || t.destino !== a.destino || !ambMarcador.has(t.id)) continue;
+      for (const w of t.waypoints || []) {
+        if (w.nom !== nomEst) continue;
+        const d = Math.abs((ultimoTs + w.eta) - tArr);
+        if (d <= TOLERANCIA_TREN) parells.push({ i, t, d });
+      }
+    }
+  });
+  parells.sort((p, q) => p.d - q.d);
+  const usats = new Set();
+  for (const p of parells) {
+    if (res[p.i] || usats.has(p.t.id)) continue;
+    res[p.i] = p.t;
+    usats.add(p.t.id);
+  }
+  return res;
+}
+
+// Localitza un tren: enquadra el tren i la parada (si estan a menys de 6 km, perquè el popup
+// d'arribades continue a la vista; si no, centra el tren) i li posa un halo que parpelleja i
+// el segueix uns segons. El popup de la parada es queda obert.
+function localitzaTren(id, ancora) {
+  const e = [...marcadores.values()].find((x) => x.tren.id === id);
+  if (!e) return false;
+  const ll = e.marker.getLatLng();
+  if (ancora && map.distance(ancora, ll) < 6000) {
+    // el popup de la parada s'obri PER DAMUNT de la parada: el marge superior ha de comptar la seua alçada
+    // (i la fila de botons de dalt), si no, en enquadrar es quedava tallat per dalt de la pantalla
+    const pop = popupEstacio && popupEstacio.popup && popupEstacio.popup.getElement();
+    const marcSup = Math.min((pop ? pop.offsetHeight : 0) + 56, map.getSize().y * 0.62);
+    map.fitBounds(L.latLngBounds([ancora, ll]), {
+      paddingTopLeft: [60, Math.max(90, marcSup)], paddingBottomRight: [60, 90], maxZoom: 16, animate: true,
+    });
+  } else {
+    map.setView(ll, Math.max(map.getZoom(), 15), { animate: true });
+  }
+  ressaltaTren(e);
+  return true;
+}
+function ressaltaTren(e) {
+  if (halo) { map.removeLayer(halo.marker); halo = null; }
+  // capa PER DAMUNT dels popups (700): el popup de la parada s'obri damunt de la parada i, si el tren és
+  // a prop, el taparia; així l'anell es veu sempre, encara que el tren quede davall del popup
+  if (!map.getPane("haloPane")) {
+    const pn = map.createPane("haloPane");
+    pn.style.zIndex = 760;
+    pn.style.pointerEvents = "none";
+  }
+  const marker = L.marker(e.marker.getLatLng(), {
+    icon: L.divIcon({ className: "", html: '<div class="tren-halo"></div>', iconSize: [60, 60], iconAnchor: [30, 30] }),
+    interactive: false, keyboard: false, pane: "haloPane",
+  }).addTo(map);
+  halo = { marker, e, fins: performance.now() + DURADA_HALO_MS };
+}
+function moureHalo() {
+  if (!halo) return;
+  const viu = [...marcadores.values()].includes(halo.e);
+  if (!viu || performance.now() > halo.fins) { map.removeLayer(halo.marker); halo = null; return; }
+  halo.marker.setLatLng(halo.e.marker.getLatLng());
+}
+window.localitzaTren = localitzaTren;
 
 // Trens programats que NO han passat per l'estació hui (ni a la seua hora ni
 // abans de l'hora del següent): el servidor els manté tot el dia. Caché 60 s.
@@ -1116,6 +1249,18 @@ function actualitzaCongelats(trenes) {
   for (const id of [...histTren.keys()]) if (!vius.has(id)) histTren.delete(id);
 }
 
+// FGV pot servir les mateixes ETAs durant minuts (11/12/2026). El servidor ho detecta (fgv_congelat: des_de = hora de l'última dada
+// que es va moure) i ací ho avisem, perquè un mapa que no es mou no passe per directe. Només text (textContent): cap HTML injectat.
+function bannerCongelat(c) {
+  const b = document.getElementById("banner-congelat");
+  if (!b) return;
+  if (!c || !c.des_de) { b.hidden = true; return; }
+  const hm = new Date(c.des_de * 1000).toLocaleTimeString("ca-ES", { hour: "2-digit", minute: "2-digit" });
+  const min = Math.max(0, Math.floor((serverNow() / 1000 - c.des_de) / 60));
+  b.textContent = `⚠️ FGV no actualitza les dades des de les ${hm} (fa ${min} min). Els trens i els temps que veus poden no ser reals.`;
+  b.hidden = false;
+}
+
 async function refrescar() {
   if (refrescant) return;
   refrescant = true;
@@ -1158,6 +1303,7 @@ async function refrescar() {
         ? `<br><span style="color:#e8c07a">FGV: ${data.llegides}/${data.de} estacions llegides</span>` : "";
     document.getElementById("stats").innerHTML =
       `<b>${ultimoTrenes.length}</b> trens en directe<br>dades fa <b>${edad}</b>${fgv}${ni}${ping}`;
+    bannerCongelat(data.fgv_congelat);
   } catch (e) {
     document.getElementById("stats").textContent = "sense connexió amb el backend";
   } finally {

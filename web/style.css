@@ -137,6 +137,65 @@ html, body {
   line-height: 1.35;
 }
 
+/* Avís global: FGV serveix les mateixes dades durant minuts (el servidor ho detecta). Visible encara que el HUD estiga plegat. */
+#banner-congelat {
+  position: absolute;
+  top: 58px;             /* per davall de la fila de botons (Ruta, Retards, Xat…): mai els tapa */
+  left: 56px;            /* deixa lliure el botó del HUD plegat */
+  right: 56px;
+  z-index: 990;          /* per davall del HUD (1000): si l'obris, el panell va per damunt */
+  width: fit-content;
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(120, 53, 15, 0.94);
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  color: #fde68a;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;   /* no tapa el mapa */
+}
+#banner-congelat[hidden] { display: none; }
+
+/* CALOR: mapa de calor dels retards per tram (prova de 72 h; vore web/calor.js) */
+#btn-calor[hidden], #calor-panell[hidden] { display: none; }
+#btn-calor.on { border-color: #f97316; color: #fff; background: rgba(249, 115, 22, 0.28); }
+#menu { flex-wrap: wrap; justify-content: flex-end; max-width: calc(100vw - 64px); }   /* amb el 6é botó, que no passe per damunt del HUD */
+#calor-panell {
+  position: absolute; z-index: 1002;
+  left: 50%; transform: translateX(-50%);
+  bottom: 56px;                              /* per damunt del rellotge i dels botons de zoom */
+  width: min(92vw, 400px);
+  padding: 10px 12px; border-radius: 12px;
+  background: var(--panel); backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  font-size: 12px; color: var(--txt);
+}
+.calor-fila { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+.calor-fila label { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.calor-fila select {
+  background: #1b1b24; color: #fff; border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 7px; padding: 4px 6px; font-size: 13px; min-height: 30px;
+}
+.calor-barra {
+  height: 10px; border-radius: 6px;
+  background: linear-gradient(90deg, rgb(37,99,235) 0%, rgb(56,189,248) 20%, rgb(34,197,94) 38%, rgb(250,204,21) 52%, rgb(249,115,22) 70%, rgb(220,38,38) 100%);
+}
+.calor-etiq { display: flex; justify-content: space-between; margin-top: 3px; font-variant-numeric: tabular-nums; opacity: 0.9; }
+.calor-sub { opacity: 0.6; font-size: 11px; margin-top: 0; }
+.calor-peu { margin-top: 7px; opacity: 0.75; line-height: 1.4; }
+.calor-gris { display: inline-block; width: 18px; border-top: 3px dotted #9ca3af; vertical-align: middle; }
+/* en pantalles estretes, el panell no tapa els botons de zoom (cantó inferior esquerre) */
+@media (max-width: 560px) {
+  #calor-panell { left: 56px; right: 10px; transform: none; width: auto; }
+}
+@media (max-width: 520px) { #banner-congelat { left: 50px; right: 10px; font-size: 12px; padding: 6px 10px; } }
+
 #reloj {
   position: absolute;
   bottom: 12px;
@@ -198,6 +257,27 @@ html, body {
   padding: 6px 0; border-top: 1px solid rgba(255,255,255,0.08);
 }
 .arr-dest { flex: 1; color: var(--txt); font-size: 13px; }
+/* el destí d'una arribada és un enllaç al tren concret: el localitza i el ressalta en el mapa */
+.leaflet-container a.arr-tren {          /* més específic que «.leaflet-container a» (blau de Leaflet, poc contrast sobre fosc) */
+  color: #93c5fd; cursor: pointer;
+  text-decoration: underline dotted rgba(147,197,253,0.8); text-underline-offset: 3px;
+  padding: 3px 0;                       /* àrea de toc còmoda en mòbil */
+}
+.leaflet-container a.arr-tren:hover { color: #fff; text-decoration-style: solid; }
+.arr-tren:focus-visible { outline: 2px solid #fbbf24; outline-offset: 2px; border-radius: 3px; }
+/* halo que parpelleja al voltant del tren localitzat (el segueix; vore ressaltaTren) */
+.tren-halo {
+  width: 60px; height: 60px; border-radius: 50%;
+  border: 3px solid #fbbf24; background: rgba(251,191,36,0.22);
+  box-shadow: 0 0 14px 4px rgba(251,191,36,0.6);
+  animation: tren-halo-pols 0.9s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes tren-halo-pols {
+  0%, 100% { transform: scale(0.55); opacity: 1; }
+  50%      { transform: scale(1);    opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) { .tren-halo { animation: none; } }
 .arr-eta {
   font-weight: 800; font-size: 15px; color: #fff;
   font-variant-numeric: tabular-nums; white-space: nowrap;

@@ -6,10 +6,13 @@
   <title>Metro · trens en directe · Metrovalència</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css?v=202611061200">
+  <link rel="stylesheet" href="style.css?v=202612131950">
 </head>
 <body>
   <div id="map"></div>
+
+  <!-- avís quan FGV deixa de moure les dades (el servidor ho detecta: fgv_congelat) -->
+  <div id="banner-congelat" role="status" aria-live="polite" hidden></div>
 
   <header id="hud" class="collapsed">
     <button id="hud-toggle" title="Amaga/mostra el panell" aria-label="Mostra el panell">»</button>
@@ -36,7 +39,27 @@
     <button id="btn-ruta" data-panel="panel-ruta">Ruta</button>
     <button id="btn-retards" data-panel="panel-retards">Retards</button>
     <button id="btn-xat" data-panel="panel-xat">Xat</button>
+    <!-- PROVA DE 72 H (backend/calor.py): només es mostra mentre /api/calor/estat diga disponible; desapareix sol -->
+    <button id="btn-calor" type="button" hidden aria-pressed="false" title="Mapa de calor dels retards per tram i franja horària (prova temporal)">Calor</button>
   </nav>
+
+  <!-- Mapa de calor: franja, tipus de dia i llegenda (calor.js) -->
+  <section id="calor-panell" hidden aria-label="Mapa de calor dels retards">
+    <div class="calor-fila">
+      <label>Franja <select id="calor-franja"></select></label>
+      <label>Dies <select id="calor-dies">
+        <option value="laborables">Laborables</option>
+        <option value="festius">Caps de setmana</option>
+        <option value="tots">Tots</option>
+      </select></label>
+    </div>
+    <div class="calor-llegenda" aria-hidden="true">
+      <div class="calor-barra"></div>
+      <div class="calor-etiq"><span>−2 min</span><span>puntual</span><span>+1,5</span><span>+3</span><span>+5 min</span></div>
+      <div class="calor-etiq calor-sub"><span>avançat</span><span>retard →</span></div>
+    </div>
+    <div class="calor-peu"><span class="calor-gris"></span> sense dades suficients · <span id="calor-info"></span></div>
+  </section>
 
   <section id="panel-ruta" class="panel" hidden>
     <div class="panel-cap"><b>Calcula la ruta</b><button class="panel-tanca" aria-label="Tanca">×</button></div>
@@ -90,12 +113,13 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js"></script>
-  <script src="app.js?v=202611061200"></script>
-  <script src="panells.js?v=202611061200"></script>
+  <script src="app.js?v=202612131930"></script>
+  <script src="panells.js?v=202612111845"></script>
   <script src="xat.js?v=202611061200"></script>
   <script src="desti.js?v=202611061200"></script>
   <script src="historia.js?v=202611061200"></script>
   <script src="sim.js?v=202611061200"></script>
-  <script src="intermodal.js?v=202611061200" data-app="metro"></script>
+  <script src="intermodal.js?v=202612131920" data-app="metro"></script>
+  <script src="calor.js?v=202612131940"></script>
 </body>
 </html>

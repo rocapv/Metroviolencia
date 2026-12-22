@@ -22,7 +22,9 @@
   /* ---------------- menú: un sol panell obert ---------------- */
   function obri(id) {
     document.querySelectorAll(".panel").forEach((p) => { p.hidden = p.id !== id || !p.hidden; });
-    document.querySelectorAll("#menu button").forEach((b) =>
+    // només els botons que obrin un panell: al menú n'hi ha d'altres (el d'anar a
+    // l'altra web) que no en tenen cap, i $(undefined).hidden tombava el clic
+    document.querySelectorAll("#menu button[data-panel]").forEach((b) =>
       b.classList.toggle("on", !$(b.dataset.panel).hidden));
     if (id === "panel-retards" && !$(id).hidden) carregaRetards();
   }
@@ -256,7 +258,8 @@
 
   /* ---------------- enganxall amb app.js ---------------- */
   window.iniciaPanells = function () {
-    document.querySelectorAll("#menu button").forEach((b) => b.onclick = () => obri(b.dataset.panel));
+    // ídem: un botó del menú sense panell té el seu propi onclick i no s'ha de tocar
+    document.querySelectorAll("#menu button[data-panel]").forEach((b) => b.onclick = () => obri(b.dataset.panel));
     document.querySelectorAll(".panel-tanca").forEach((b) => b.onclick = () => obri(null));
     $("ruta-est").innerHTML = Object.keys(porNomGlobal).sort((a, b) => a.localeCompare(b, "ca"))
       .map((n) => `<option value="${esc(n)}">`).join("");

@@ -9,7 +9,11 @@
      clic dret) en qualsevol moment: «Ruta des d'ací / fins ací».
    - La ruta la calcula Bus (/api/intermodal): parades d'EMT, estacions de metro, a
      peu entre elles i l'espera real dels panells de FGV per al metro.
-   L'estat (punts i ruta) és d'esta pestanya i ningú més el veu. */
+   - NAVEGACIÓ PER URL: en triar origen i/o destí la URL passa a ?O=xxxyyy&D=xxxyyy
+     (COORDENADES DE LA QUADRÍCULA, no lat/lng). En obrir una URL amb O i/o D els pins
+     A i B tornen SEMPRE al mateix lloc. Mateixa quadrícula en metro i bus; descrita
+     en la secció «quadrícula» d'ací baix i en el README de cada repo.
+   L'estat (punts i ruta) viu en la URL de la pestanya (i en sessionStorage per a F5). */
 (function () {
   const APP = (document.currentScript && document.currentScript.dataset.app) || "metro";
   const ALTRA = APP === "metro" ? "bus" : "metro";
@@ -25,15 +29,59 @@
     return location.origin + (ALTRA === "metro" ? "/metroviolencia/" : "/bus/");
   }
   const fmtLL = (ll) => ll.lat.toFixed(5) + "," + ll.lng.toFixed(5);
-  function hashVista() {
+
+  /* ---------- quadrícula de Metrovalencia (la MATEIXA en metro.pr1.es i bus.pr1.es) ----------
+     Origen: cantó NW (lat 39.70, lng -0.70); queda al nord-oest de tota l'àrea
+     (metro: 39.08..39.62 N, -0.60..-0.33 E). Cel·la: 0,00005° de latitud (~5,6 m) per
+     0,00006° de longitud (~5,2 m a esta latitud). Y (fila) creix cap al SUD i X (columna)
+     cap a l'EST: Y = floor((39.70 - lat)/0,00005), X = floor((lng + 0,70)/0,00006).
+     Format: X i Y en base 36 (0-9a-z) de 3 xifres, en minúscula i ompli amb zeros;
+     un punt = XXXYYY (6 caràcters, 0..46655 per eix = ~230 km). Fora del rang s'acosta
+     a la vora. El punt es decodifica al CENTRE de la cel·la i els pins s'hi enganxen
+     en posar-los (error màxim ~4 m), així que obrir la URL els deixa on estaven. */
+  const QD = { latN: 39.70, lngW: -0.70, cLat: 0.00005, cLng: 0.00006, n: 36 * 36 * 36 };
+  const b36 = (v) => v.toString(36).padStart(3, "0");
+  const clampQ = (v) => Math.min(QD.n - 1, Math.max(0, v));
+  function aQuad(ll) {
+    const x = clampQ(Math.floor((ll.lng - QD.lngW) / QD.cLng));
+    const y = clampQ(Math.floor((QD.latN - ll.lat) / QD.cLat));
+    return b36(x) + b36(y);
+  }
+  function deQuad(t) {
+    if (typeof t !== "string" || !/^[0-9a-z]{6}$/i.test(t)) return null;
+    const x = parseInt(t.slice(0, 3), 36), y = parseInt(t.slice(3), 36);
+    return L.latLng(QD.latN - (y + 0.5) * QD.cLat, QD.lngW + (x + 0.5) * QD.cLng);
+  }
+  const enganxa = (ll) => deQuad(aQuad(ll));
+  window.quadricula = { aQuad, deQuad, QD };         // per a les proves
+
+  // ?O=…&D=… de la barra d'adreces; la resta de paràmetres (?token=, ?sim=…) es respecten
+  function urlPunts() {
+    const altres = location.search.replace(/^\?/, "").split("&")
+      .filter((p) => p && !/^[od](=|$)/i.test(p));
+    if (orig) altres.push("O=" + aQuad(orig.getLatLng()));
+    if (dest) altres.push("D=" + aQuad(dest.getLatLng()));
+    try {
+      history.replaceState(null, "", location.pathname + (altres.length ? "?" + altres.join("&") : "") + location.hash);
+    } catch (e) { /* file:// */ }
+  }
+  function queryPunts() {
+    const q = new URLSearchParams(location.search);
+    return [deQuad(q.get("O") || q.get("o")), deQuad(q.get("D") || q.get("d"))];
+  }
+
+  // a l'altra web: els punts en quadrícula (?O&D) i només la vista en el hash
+  function enllacAltra() {
     const c = map.getCenter();
-    let h = `v=${c.lat.toFixed(5)},${c.lng.toFixed(5)},${map.getZoom()}`;
-    if (orig && dest) h += `&o=${fmtLL(orig.getLatLng())}&d=${fmtLL(dest.getLatLng())}`;
-    return "#" + h;
+    const q = [];
+    if (orig) q.push("O=" + aQuad(orig.getLatLng()));
+    if (dest) q.push("D=" + aQuad(dest.getLatLng()));
+    return urlAltra() + (q.length ? "?" + q.join("&") : "") +
+      `#v=${c.lat.toFixed(5)},${c.lng.toFixed(5)},${map.getZoom()}`;
   }
   function vesAltra(ev) {
     if (ev) ev.preventDefault();
-    location.href = urlAltra() + hashVista();
+    location.href = enllacAltra();
   }
 
   /* ---------- estils (la web Bus no té els de panell del metro) ---------- */
@@ -137,7 +185,17 @@
     bRuta.onclick = () => obri(panel.hidden);
     panel.querySelector(".im-tanca").onclick = () => obri(false);
   }
+  // el panell va just davall del menú, també si este s'ha partit en dues files (mòbil)
+  function baixaPanell() {
+    const b = menu.getBoundingClientRect().bottom + window.scrollY;
+    if (b > 0) panel.style.top = Math.round(b + 8) + "px";
+  }
+  window.addEventListener("resize", baixaPanell);
+  bRuta.addEventListener("click", baixaPanell);
+  if (window.ResizeObserver) new ResizeObserver(baixaPanell).observe(menu);   // un botó nou (Calor) pot partir el menú
+  baixaPanell();
   function obri(si) {
+    if (si) baixaPanell();
     if (panel.hidden === !si) return;
     if (menuMetro && bRuta.onclick) {
       bRuta.click();                                 // que ho faça panells.js (tanca els altres)
@@ -155,11 +213,12 @@
     html: `<div class="im-marca" style="background:${col}">${txt}</div>` });
 
   function posa(quin, ll, calc = true) {
+    ll = enganxa(ll);                                // sempre al centre de la seua cel·la
     let m = quin === "A" ? orig : dest;
     if (!m) {
       m = L.marker(ll, { icon: marca(quin, quin === "A" ? "#34d399" : "#f87171"),
         draggable: true, zIndexOffset: 2000, autoPan: true }).addTo(map);
-      m.on("dragend", () => { pintaPunts(); calcula(); });
+      m.on("dragend", () => { m.setLatLng(enganxa(m.getLatLng())); pintaPunts(); calcula(); });
       if (quin === "A") orig = m; else dest = m;
     } else {
       m.setLatLng(ll);
@@ -293,8 +352,13 @@
         continue;
       }
       L.polyline(geo, { color: "#000", weight: 9, opacity: 0.55, interactive: false }).addTo(capa);
-      L.polyline(geo, { color: l.color, weight: 5.5, opacity: 1, lineJoin: "round" })
-        .bindTooltip(`${l.linia}: ${l.de} → ${l.a}`, { sticky: true }).addTo(capa);
+      // `recte`: d'eixa línia no hi ha traçat publicat (la 15, els nocturns) i això és
+      // una recta entre parades, no el recorregut. Es pinta a trossos per a no mentir.
+      L.polyline(geo, { color: l.color, weight: 5.5, opacity: l.recte ? 0.75 : 1, lineJoin: "round",
+        dashArray: l.recte ? "9 7" : null })
+        .bindTooltip(`${l.linia}: ${l.de} → ${l.a}` +
+          (l.recte ? "<br><span style='opacity:.75'>recta entre parades: d'esta línia no hi ha traçat publicat</span>" : ""),
+          { sticky: true }).addTo(capa);
       for (const [p, nom, txt] of [[l.des_de, l.de, "puja"], [l.fins, l.a, "baixa"]]) {
         L.circleMarker(p, { radius: 6, color: "#fff", weight: 2.5, fillColor: l.color, fillOpacity: 1 })
           .bindTooltip(`${txt}: ${nom} (${l.linia})`, { direction: "top" }).addTo(capa);
@@ -317,6 +381,7 @@
       sessionStorage.setItem("im_estat", JSON.stringify(orig && dest
         ? { o: fmtLL(orig.getLatLng()), d: fmtLL(dest.getLatLng()), alt: altSel } : null));
     } catch (e) { /* sense sessionStorage */ }
+    urlPunts();
   }
   const llLL = (t) => { const p = (t || "").split(",").map(Number); return p.length === 2 && p.every(isFinite) ? L.latLng(p) : null; };
 
@@ -337,27 +402,35 @@
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
   };
 
-  /* ---------- en arrancar: ve de l'altra web (#v=…&o=…&d=…) o F5 ---------- */
+  /* ---------- en arrancar: URL ?O=…&D=…, ve de l'altra web (#v=…) o F5 ---------- */
   function inici(nomesHash) {
-    let o = null, d = null;
+    let o = null, d = null, vista = false;
     const h = new URLSearchParams(location.hash.replace(/^#/, ""));
     if (h.has("v")) {
       const v = h.get("v").split(",").map(Number);
-      if (v.length === 3 && v.every(isFinite)) map.setView([v[0], v[1]], v[2]);
-      o = llLL(h.get("o")); d = llLL(h.get("d"));
+      if (v.length === 3 && v.every(isFinite)) { map.setView([v[0], v[1]], v[2]); vista = true; }
+      o = llLL(h.get("o")); d = llLL(h.get("d"));      // enllaços antics (#v=…&o=lat,lng&d=lat,lng)
       try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* file:// */ }
-    } else if (!nomesHash) {
-      try {
-        const s = JSON.parse(sessionStorage.getItem("im_estat"));
-        if (s) { o = llLL(s.o); d = llLL(s.d); }
-      } catch (e) { /* res guardat */ }
     }
-    if (o && d) {
-      posa("A", o, false);
-      posa("B", d, false);
-      obri(true);
-      calcula();
+    if (!nomesHash) {
+      const [qo, qd] = queryPunts();
+      if (qo || qd) { o = qo; d = qd; }                // la quadrícula de la URL mana
+      else if (!o && !d) {
+        try {
+          const s = JSON.parse(sessionStorage.getItem("im_estat"));
+          if (s) { o = llLL(s.o); d = llLL(s.d); }
+        } catch (e) { /* res guardat */ }
+      }
     }
+    if (!o && !d) return;
+    if (o) posa("A", o, false);
+    if (d) posa("B", d, false);
+    obri(true);
+    if (!vista) {                                      // sense vista explícita: enquadra els pins
+      if (o && d) map.fitBounds(L.latLngBounds([orig.getLatLng(), dest.getLatLng()]), { padding: [60, 60], maxZoom: 16 });
+      else map.setView((orig || dest).getLatLng(), Math.max(map.getZoom(), 15));
+    }
+    if (o && d) calcula();
   }
   inici(false);
   window.addEventListener("hashchange", () => inici(true));   // enllaç #v=… dins de la mateixa pàgina

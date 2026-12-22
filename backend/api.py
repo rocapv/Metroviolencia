@@ -29,7 +29,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import historia, lectures, pasos, rutas, salidas, xat
+from . import calor, congelacio, historia, lectures, pasos, rutas, salidas, xat
 from .calendario import tipo as tipo_dia
 from .network import load_network
 from .positions import estimar
@@ -441,7 +441,9 @@ def trains():
         return {"ts": ts, "ts_fin": _ts_fin(con, snap_id), "edad_seg": int(time.time()) - ts,
                 "srv_ms": int(time.time() * 1000),
                 "n": len(trenes), "trenes": trenes, "noinfo": _noinfo(con, snap_id),
-                "llegides": ok, "de": N_ESTACIONES, "degradat": _degradat(row, ultima)}
+                "llegides": ok, "de": N_ESTACIONES, "degradat": _degradat(row, ultima),
+                # FGV serveix les mateixes ETAs durant minuts (11/12/2026): la web ho avisa amb un bàner
+                "fgv_congelat": congelacio.estat(con)}
 
     # fallback (DB sin tracking aún): estima al vuelo, sin identidad persistente
     snap = _last_snapshot(con)
@@ -453,6 +455,37 @@ def trains():
     return {"ts": snap["ts"], "edad_seg": int(time.time()) - snap["ts"],
             "srv_ms": int(time.time() * 1000),
             "n": len(trenes), "trenes": trenes, "noinfo": _noinfo(con, snap["id"])}
+
+
+# ---------------------------------------------------------------- mapa de calor (CALOR): PROVA DE 72 H (vore backend/calor.py)
+@app.get("/api/calor/estat")
+def calor_estat():
+    """Si el botó CALOR existeix encara: {disponible, implantat, fins, resten_s}. Passades les 72 h, disponible=false."""
+    return calor.estat()
+
+
+@app.get("/api/calor")
+def calor_dades(franja: int = 8, dies: str = "tots"):
+    """Retard mediano de cada tram en la franja [franja, franja+2 h). 410 Gone passades les 72 h d'implantació."""
+    if not calor.disponible():
+        return JSONResponse({"error": "El mapa de calor va ser una prova de 72 h i ja no està disponible."}, status_code=410)
+    if dies not in ("tots", "laborables", "festius") or not 0 <= franja <= 23:
+        return JSONResponse({"error": "franja (0-23) o dies (tots|laborables|festius) invàlids"}, status_code=400)
+    calor.arrenca()
+    return calor.segments(franja, dies, net=_net())
+
+
+@app.on_event("startup")
+def _calor_inici():
+    """Fixa l'hora d'implantació (una sola vegada, el fitxer no es sobreescriu) i calcula en segon pla."""
+    import sys
+    if "pytest" in sys.modules:    # els tests NO han de fixar l'hora d'implantació real ni llançar càlculs sobre la BD de producció
+        return
+    try:
+        calor.assegura()
+        calor.arrenca()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @app.on_event("startup")
@@ -611,7 +644,8 @@ def health():
     snap = _last_snapshot(con)
     n = con.execute("SELECT COUNT(*) c FROM snapshots").fetchone()["c"]
     return {"ok": True, "snapshots": n,
-            "ultimo_ts": snap["ts"] if snap else None}
+            "ultimo_ts": snap["ts"] if snap else None,
+            "fgv_congelat": congelacio.estat(con)}
 
 
 # ---------------------------------------------------------------- enllaços
